@@ -1,0 +1,220 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/core/fonts/fonts.css">
+<body style="margin:0"><canvas id="c"></canvas>
+<script type="module">
+import { clamp, seg, ss, eo, back, lerp, hash, mulberry } from '/core/lib.js';
+import { ENV } from './env.js';
+const W = 1920, H = 1080, c = document.getElementById('c'); c.width = W; c.height = H;
+const x = c.getContext('2d');
+const INK = '#2b2420', CREAM = '#f4e9d2', CORAL = '#e4735a', TURQ = '#3fa7a0', MUST = '#e3ad3b', BLUE = '#a9cdd6', OLIVE = '#8d9a4a', BROWN = '#a85a2c', TAN = '#d9b27c', PLUM = '#7d4a6b';
+let T = 0, tw = 0; // time, 12 fps tick
+
+// ---------- style primitives: off-register fill + broken ink line ----------
+function shape(fn, fill, o = {}) {
+  const { lw = 5, line = true, seed = 1, reg = 6 } = o;
+  const p = new Path2D(); fn(p);
+  const jx = reg + (hash(seed + tw) - .5) * 3, jy = reg * .7 + (hash(seed * 3 + tw) - .5) * 3;
+  if (fill) { x.save(); x.translate(jx, jy); x.fillStyle = fill; x.fill(p); x.restore(); }
+  if (line) { x.save(); x.strokeStyle = INK; x.lineWidth = lw; x.lineCap = x.lineJoin = 'round'; x.setLineDash([150 + hash(seed) * 120, 16, 60, 10]); x.lineDashOffset = hash(seed + 7) * 200; x.stroke(p); x.restore(); }
+}
+const circ = (cx, cy, r) => p => p.arc(cx, cy, r, 0, 7);
+const ell = (cx, cy, rx, ry, a = 0) => p => p.ellipse(cx, cy, rx, ry, a, 0, 7);
+const rr = (l, t, w, h, r) => p => p.roundRect(l, t, w, h, r);
+const poly = (pts, close = true) => p => { pts.forEach(([a, b], i) => i ? p.lineTo(a, b) : p.moveTo(a, b)); if (close) p.closePath(); };
+function limb(pts, col, w) { x.save(); x.lineCap = x.lineJoin = 'round'; for (const [c2, lw] of [[INK, w + 9], [col, w]]) { x.strokeStyle = c2; x.lineWidth = lw; x.beginPath(); pts.forEach(([a, b], i) => i ? x.lineTo(a, b) : x.moveTo(a, b)); x.stroke(); } x.restore(); }
+function text(str, cx, cy, size, o = {}) {
+  const { font = 'Lilita One', col = INK, plate = null, align = 'center' } = o;
+  x.font = `${size}px "${font}"`; x.textAlign = align; x.textBaseline = 'middle';
+  if (plate) { x.fillStyle = plate; x.fillText(str, cx + size * .07, cy + size * .06); }
+  x.fillStyle = col; x.fillText(str, cx, cy);
+}
+function pop(t, a, cx, cy, draw) { const k = seg(t, a, a + .25); if (k <= 0) return; x.save(); x.translate(cx, cy); const s = back(k); x.scale(s, s); x.translate(-cx, -cy); draw(); x.restore(); }
+function sparkle(cx, cy, r, col, rot = 0) { shape(p => { for (let i = 0; i < 8; i++) { const a = rot + i * Math.PI / 4, q = i % 2 ? r * .24 : r; const X = cx + Math.cos(a) * q, Y = cy + Math.sin(a) * q; i ? p.lineTo(X, Y) : p.moveTo(X, Y); } p.closePath(); }, col, { lw: 3, seed: cx }); }
+function ground(wall, floor, y = 780) { x.fillStyle = wall; x.fillRect(0, 0, W, H); x.fillStyle = floor; x.fillRect(0, y, W, H - y); x.strokeStyle = INK; x.lineWidth = 4; x.setLineDash([420, 60, 180, 30]); x.beginPath(); x.moveTo(0, y); x.lineTo(W, y); x.stroke(); x.setLineDash([]); }
+const amp = t => ENV[clamp(Math.round(t * 100), 0, ENV.length - 1)] || 0;
+const loud = t => { const k = Math.floor(t * 12) / 12; return (amp(k) + amp(k + .03) + amp(k + .06)) / 3; };
+
+// ---------- microphone host ----------
+function mic(cx, cy, s, t, wave) {
+  x.save(); x.translate(cx, cy); x.scale(s, s);
+  shape(ell(0, 330, 190, 26), '#0002', { line: false });
+  limb([[0, 150], [0, 290]], PLUM, 30);
+  shape(rr(-125, 280, 250, 48, 24), PLUM, { seed: 4 });
+  shape(p => { p.moveTo(-178, -20); p.bezierCurveTo(-178, 215, 178, 215, 178, -20); p.lineTo(148, -20); p.bezierCurveTo(148, 165, -148, 165, -148, -20); p.closePath(); }, PLUM, { seed: 5 });
+  shape(rr(-125, -230, 250, 355, 125), TURQ, { seed: 6, lw: 6 });
+  x.strokeStyle = INK; x.lineWidth = 3;
+  for (let i = 0; i < 4; i++) { x.beginPath(); x.moveTo(-100 + i * 6, -178 + i * 22); x.lineTo(100 - i * 6, -178 + i * 22); x.stroke(); }
+  const blink = (t % 2.6) > 2.48;
+  for (const ex of [-45, 45]) { if (blink) limb([[ex - 18, -55], [ex + 18, -55]], INK, 2); else { shape(ell(ex, -55, 24, 31), CREAM, { seed: ex, reg: 3 }); shape(circ(ex + 6, -50, 10), INK, { line: false, reg: 0 }); } }
+  const m = loud(t);
+  if (m < .12) shape(p => { p.moveTo(-42, 30); p.quadraticCurveTo(0, 62, 42, 30); }, null, { lw: 7 });
+  else shape(ell(0, 45, 36, 8 + m * 36), '#6b2b2b', { seed: 9, reg: 3 });
+  const a = wave ? Math.sin(Math.floor(t * 12) * 1.5) * 38 : 0;
+  const hand = wave ? [250 + a, -150] : [230, 100];
+  limb([[160, 50], [225, wave ? 10 : 100], hand], INK, 8);
+  limb([[-160, 50], [-225, 110], [-205, 185]], INK, 8);
+  for (const [hx, hy] of [hand, [-205, 185]]) { shape(circ(hx, hy, 34), CREAM, { seed: hy }); for (const d of [-22, 0, 22]) shape(ell(hx + d, hy - 38, 11, 22, d * .018), CREAM, { seed: d + 40, lw: 4, reg: 3 }); }
+  x.restore();
+}
+
+// ---------- scene 1: the recording ----------
+function recorder(t) {
+  shape(rr(930, 150, 810, 430, 40), MUST, { seed: 11, lw: 6 });
+  for (const [rx, i] of [[1130, 0], [1540, 1]]) {
+    shape(circ(rx, 310, 125), CREAM, { seed: 12 + i });
+    const rot = Math.floor(t * 12) * .33;
+    for (let k = 0; k < 3; k++) { const a = rot + k * 2.094; shape(ell(rx + Math.cos(a) * 66, 310 + Math.sin(a) * 66, 36, 36), TURQ, { seed: 20 + k, lw: 4 }); }
+    shape(circ(rx, 310, 18), INK, { line: false });
+  }
+  limb([[1130, 438], [1245, 485], [1425, 485], [1540, 438]], BROWN, 7);
+  shape(circ(1000, 515, 22), (Math.floor(t * 2) % 2) ? '#c8382c' : '#e9604f', { seed: 15 });
+  text('REC', 1070, 517, 44);
+  for (let i = 0; i < 4; i++) shape(rr(1400 + i * 70, 490, 48, 52, 10), [CORAL, CREAM, TURQ, CREAM][i], { seed: 30 + i, lw: 4 });
+}
+function waveform(t) {
+  shape(rr(930, 625, 810, 160, 30), CREAM, { seed: 41 });
+  const n = 62;
+  for (let i = 0; i < n; i++) {
+    const tt = t - (n - 1 - i) * .035, h = tt < .85 ? 6 : 6 + amp(tt) * 112;
+    x.fillStyle = i % 7 === 3 ? CORAL : INK; x.beginPath(); x.roundRect(960 + i * 12.2, 705 - h / 2, 7, h, 4); x.fill();
+  }
+}
+function synth(t) {
+  shape(rr(960, 165, 750, 420, 46), TURQ, { seed: 51, lw: 6 });
+  shape(circ(1135, 375, 135), CREAM, { seed: 52 });
+  for (let r = 105; r > 20; r -= 28) shape(circ(1135, 375, r + loud(t) * 12), null, { seed: r, lw: 4 });
+  for (let i = 0; i < 3; i++) { const cx = 1385 + i * 110, a = -2.2 + loud(t - i * .08) * 2.4; shape(circ(cx, 290, 46), CREAM, { seed: 53 + i }); limb([[cx, 290], [cx + Math.cos(a) * 34, 290 + Math.sin(a) * 34]], CORAL, 6); }
+  for (let i = 0; i < 9; i++) { const h = 20 + loud(t - i * .06) * 110; shape(rr(1345 + i * 36, 520 - h, 24, h, 8), i % 2 ? MUST : CORAL, { seed: 60 + i, lw: 3, reg: 3 }); }
+}
+function tag(str, cx, cy, w, col, size = 62) { shape(rr(cx - w / 2, cy - 54, w, 108, 22), col, { seed: cx + 3 }); sparkle(cx - w / 2 + 6, cy - 50, 30, MUST, tw * .4); text(str, cx, cy + 3, size, { plate: CREAM }); }
+function scene1(t) {
+  ground(CREAM, CORAL, 800);
+  shape(ell(520, 450, 430, 360, -.2), '#efc9a8', { line: false, seed: 70 });
+  for (const [a, b, r] of [[150, 170, 34], [820, 120, 24], [1830, 700, 30]]) sparkle(a, b, r, CORAL, tw * .25);
+  const slide = eo(seg(t, 1.2, 1.7));
+  mic(lerp(960, 480, slide), 490, 1.05, t, t < .85);
+  if (t < 1.25) pop(t, .06, 1420, 300, () => { shape(p => { p.ellipse(1400, 300, 270, 150, 0, 0, 7); }, '#fffaf0', { seed: 80 }); shape(poly([[1180, 380], [1095, 470], [1250, 415]]), '#fffaf0', { seed: 81 }); if (t < 1.25) text(t < .33 ? 'Hi' : 'Hi there!', 1400, 305, 112, { plate: MUST }); });
+  if (t >= 1.25 && t < 3.52) {
+    
+    pop(t, 1.3, 1335, 380, () => tag('SAMPLE', 1335, 88, 360, CORAL));
+    pop(t, 1.89, 1335, 370, () => recorder(t));
+    pop(t, 2.42, 1335, 705, () => waveform(t));
+  }
+  if (t >= 3.52) {
+    
+    pop(t, 3.52, 1335, 375, () => synth(t));
+    pop(t, 3.93, 1335, 688, () => tag('SPEECH SYNTHESIS', 1335, 690, 680, MUST));
+    pop(t, 4.35, 1655, 175, () => { x.save(); x.translate(1655, 165); x.rotate(-.18); shape(p => { for (let i = 0; i < 28; i++) { const a = i * Math.PI / 14, r = i % 2 ? 112 : 140; i ? p.lineTo(Math.cos(a) * r, Math.sin(a) * r) : p.moveTo(r, 0); } p.closePath(); }, CORAL, { seed: 90 }); text('TEST', 0, 4, 82, { col: CREAM, plate: INK }); x.restore(); });
+  }
+}
+
+// ---------- scene 2: fox and dog ----------
+function dog(t) {
+  const br = Math.sin(t * 3) * 5, peek = t >= 7.97;
+  x.save(); x.translate(1060, 800);
+  shape(ell(20, 32, 330, 30), '#0002', { line: false });
+  limb([[200, -50], [285, -30], [315, 8]], TAN, 28);
+  shape(p => { p.moveTo(-160, 22); p.bezierCurveTo(-170, -150 - br, 180, -175 - br, 235, 22); p.closePath(); }, TAN, { seed: 101, lw: 6 });
+  shape(ell(95, -55, 62, 46, .3), BROWN, { seed: 102 });
+  shape(rr(-130, -8, 150, 40, 20), TAN, { seed: 103 });
+  shape(p => { p.moveTo(-90, -80); p.bezierCurveTo(-150, -150, -250, -100, -255, -52); p.bezierCurveTo(-330, -45, -345, 20, -290, 24); p.lineTo(-110, 24); p.bezierCurveTo(-60, -10, -60, -50, -90, -80); }, TAN, { seed: 104, lw: 6 });
+  shape(ell(-322, -18, 24, 18), INK, { line: false });
+  shape(p => { p.moveTo(-150, -105); p.bezierCurveTo(-65, -110, -50, -5, -105, 8); p.bezierCurveTo(-150, -5, -145, -65, -165, -90); p.closePath(); }, BROWN, { seed: 105 });
+  if (peek) { shape(ell(-222, -56, 17, 20), CREAM, { seed: 106, reg: 2 }); shape(circ(-224, -53, 8), INK, { line: false, reg: 0 }); limb([[-244, -76], [-200, -74]], INK, 3); }
+  else shape(p => { p.moveTo(-245, -58); p.quadraticCurveTo(-222, -38, -199, -58); }, null, { lw: 6 });
+  x.restore();
+  if (!peek) for (let i = 0; i < 3; i++) { const k = (t * .8 + i / 3) % 1; text('z', 750 - k * 90 + i * 8, 660 - k * 170, 46 + k * 50, { col: PLUM }); }
+}
+function fox(cx, cy, rot, frame, leap) {
+  x.save(); x.translate(cx, cy); x.rotate(rot);
+  const a = frame % 2;
+  const legs = leap ? [[[-80, 20], [-160, 60], [-215, 52]], [[-55, 30], [-125, 82], [-175, 92]], [[90, 20], [165, 55], [225, 40]], [[65, 30], [140, 80], [195, 80]]]
+    : a ? [[[-80, 20], [-130, 75], [-165, 105]], [[-55, 30], [-50, 80], [-20, 110]], [[90, 20], [140, 70], [180, 90]], [[65, 30], [60, 80], [75, 112]]]
+        : [[[-80, 20], [-40, 70], [-65, 110]], [[-55, 30], [5, 60], [20, 105]], [[90, 20], [60, 75], [30, 100]], [[65, 30], [105, 70], [130, 112]]];
+  for (const l of legs) limb(l, '#6e351c', 18);
+  const wag = leap ? 0 : (a ? 14 : -14);
+  shape(p => { p.moveTo(-100, -20); p.bezierCurveTo(-190, -120 + wag, -330, -90 + wag, -350, -20 + wag); p.bezierCurveTo(-280, 35 + wag, -180, 45, -100, 20); p.closePath(); }, BROWN, { seed: 111, lw: 6 });
+  shape(p => { p.moveTo(-285, -78 + wag); p.bezierCurveTo(-325, -70 + wag, -348, -45 + wag, -350, -20 + wag); p.bezierCurveTo(-325, 0 + wag, -300, 10 + wag, -275, 15 + wag); p.lineTo(-295, -18 + wag); p.lineTo(-268, -40 + wag); p.closePath(); }, CREAM, { seed: 112, reg: 2 });
+  shape(ell(0, 0, 135, 66, -.06), BROWN, { seed: 113, lw: 6 });
+  shape(poly([[88, -105], [95, -190], [142, -125]]), BROWN, { seed: 114 });
+  shape(poly([[140, -122], [187, -180], [190, -100]]), BROWN, { seed: 115 });
+  shape(p => { p.moveTo(75, -55); p.bezierCurveTo(80, -150, 195, -150, 215, -80); p.lineTo(285, -40); p.bezierCurveTo(240, -5, 120, 15, 75, -55); }, BROWN, { seed: 116, lw: 6 });
+  shape(p => { p.moveTo(130, -38); p.quadraticCurveTo(200, -55, 278, -39); p.quadraticCurveTo(210, -4, 130, -38); }, CREAM, { seed: 117, reg: 2 });
+  shape(circ(285, -41, 13), INK, { line: false });
+  shape(ell(172, -78, 9, 14), INK, { line: false, reg: 0 });
+  x.restore();
+}
+function scene2(t) {
+  ground(BLUE, OLIVE, 815);
+  shape(circ(1660, 240, 105), MUST, { seed: 120 });
+  for (const [cx, cy, s] of [[320, 240, 1], [1130, 175, .7]]) { const d = (t - 5) * 14; shape(p => { p.ellipse(cx + d, cy, 150 * s, 42 * s, 0, 0, 7); }, CREAM, { seed: cx }); }
+  shape(ell(260, 825, 430, 120), '#7d8a40', { line: false });
+  dog(t);
+  const TK = 6.86, LD = 8.05;
+  if (t >= 5.66) {
+    if (t < TK) {
+      const k = seg(t, 5.66, TK), cx = lerp(-340, 390, eo(k)), f = Math.floor(t * 10);
+      for (let i = 0; i < 4; i++) limb([[cx - 390 - i * 25, 650 + i * 38], [cx - 480 - i * 40, 650 + i * 38]], CREAM, 5);
+      const crouch = seg(t, 6.6, 6.75) * (1 - seg(t, 6.78, 6.86)) * 28;
+      fox(cx, 705 + crouch - (f % 2) * 12, crouch * .003, f, false);
+    } else if (t < LD) {
+      const k = seg(t, TK, LD);
+      fox(lerp(390, 1670, k), 705 - Math.sin(k * Math.PI) * 385, lerp(-.48, .46, k), 0, true);
+    } else {
+      const k = seg(t, LD, 8.6);
+      fox(lerp(1670, 2350, k * k), 705 + Math.sin(seg(t, LD, 8.25) * Math.PI) * 26, 0, 1, false);
+      for (let i = 0; i < 5; i++) shape(circ(1480 + i * 75 + (i - 2) * k * 50, 825 - k * 25, 28 * (1 - k) + 5), CREAM, { seed: i, lw: 3 });
+    }
+  }
+}
+
+// ---------- scene 3 ----------
+function scene3(t) {
+  ground(MUST, PLUM, 850);
+  x.save(); x.translate(960, 480); x.rotate(t * .12); x.fillStyle = '#f4e9d255';
+  for (let i = 0; i < 18; i++) { x.rotate(Math.PI / 9); x.beginPath(); x.moveTo(0, 0); x.lineTo(1500, -105); x.lineTo(1500, 105); x.fill(); }
+  x.restore();
+  mic(350, 600, .75, t, true);
+  const words = [['Just', 9.12, 800, 300, CORAL, -.08], ['a', 9.35, 1120, 300, TURQ, .07], ['fun', 9.56, 1450, 330, BLUE, -.05], ['way...', 9.78, 1130, 610, CREAM, .04]];
+  for (const [w, a, cx, cy, col, r] of words) pop(t, a - .04, cx, cy, () => { x.save(); x.translate(cx, cy); x.rotate(r); const wd = { Just: 360, a: 180, fun: 320, 'way...': 560 }[w]; shape(rr(-wd / 2, -125, wd, 250, 50), col, { seed: cx, lw: 6 }); text(w, 0, 8, 160, { plate: '#fff8' }); x.restore(); });
+  [[760, 110, 38], [1730, 170, 46], [1640, 680, 34], [640, 740, 28]].forEach(([a, b, r], i) => pop(t, 9.15 + i * .18, a, b, () => sparkle(a, b, r, CREAM, tw * .35)));
+}
+
+// ---------- captions ----------
+const CAPS = [
+  { from: .02, to: .8, w: [['Hi', .06], ['there,', .33]] },
+  { from: .85, to: 4.95, w: [['this', .89], ['is', 1.1], ['a', 1.22], ['sample', 1.32], ['voice', 1.89], ['recording', 2.42], ['created', 2.85], ['for', 3.27], ['speech', 3.52], ['synthesis', 3.93], ['testing.', 4.35]] },
+  { from: 5.4, to: 8.55, w: [['The', 5.49], ['quick', 5.73], ['brown', 6.0], ['fox', 6.41], ['jumps', 6.86], ['over', 7.22], ['the', 7.45], ['lazy', 7.58], ['dog.', 7.97]] },
+];
+function captions(t) {
+  const cap = CAPS.find(q => t >= q.from && t < q.to); if (!cap) return;
+  x.font = '46px "Fredoka"'; x.textBaseline = 'middle'; x.textAlign = 'left';
+  const sp = 15, ws = cap.w.map(([w]) => x.measureText(w).width), total = ws.reduce((a, b) => a + b + sp, -sp);
+  shape(rr(960 - total / 2 - 55, 925, total + 110, 100, 34), '#fff8e8', { seed: 130, lw: 4 });
+  let px = 960 - total / 2;
+  cap.w.forEach(([w, a], i) => {
+    const next = cap.w[i + 1]?.[1] ?? cap.to;
+    if (t >= a && t < next) { x.fillStyle = MUST; x.beginPath(); x.roundRect(px - 7, 944, ws[i] + 14, 62, 14); x.fill(); }
+    x.font = '46px "Fredoka"'; x.textAlign = 'left'; x.fillStyle = t >= a ? INK : '#2b242066'; x.fillText(w, px, 978); px += ws[i] + sp;
+  });
+}
+// grain
+const grain = Object.assign(document.createElement('canvas'), { width: W, height: H });
+{ const g = grain.getContext('2d'), r = mulberry(3); for (let i = 0; i < 26000; i++) { g.fillStyle = r() < .5 ? 'rgba(60,40,20,.09)' : 'rgba(255,250,235,.12)'; g.fillRect(r() * W, r() * H, 2, 2); } }
+
+// colour-block wipe: covers, swaps scene at the middle, uncovers
+function wipe(t, mid, col) { const d = .24; if (t <= mid - d || t >= mid + d) return; const top = t < mid ? H * (1 - eo(seg(t, mid - d, mid))) : 0, bot = t < mid ? H : H * (1 - ss(seg(t, mid, mid + d))); x.fillStyle = col; x.fillRect(0, top, W, bot - top); }
+
+window.DUR = 10;
+window.render = t => {
+  T = t; tw = Math.floor(t * 12); x.setTransform(1, 0, 0, 1, 0, 0);
+  const z = 1 + .025 * (t < 5.12 ? seg(t, 0, 5.12) : t < 8.75 ? seg(t, 5.12, 8.75) : seg(t, 8.75, 10));
+  x.save(); x.translate(960, 540); x.scale(z, z); x.translate(-960, -540);
+  (t < 5.12 ? scene1 : t < 8.75 ? scene2 : scene3)(t);
+  x.restore();
+  captions(t);
+  wipe(t, 5.12, TURQ); wipe(t, 8.75, CORAL);
+  x.drawImage(grain, 0, 0);
+};
+await Promise.all(['80px "Lilita One"', '46px "Fredoka"'].map(f => document.fonts.load(f)));
+window.render(0); window.READY = true;
+</script>
